@@ -49,6 +49,45 @@ export class AuthService {
     user: { email: string | null; phone: string | null },
     token: string,
   ) {
+    if (process.env.PASSWORD_RESET_PROVIDER === 'resend') {
+      const apiKey = process.env.RESEND_API_KEY?.trim();
+      const from = process.env.PASSWORD_RESET_FROM?.trim();
+      if (!apiKey || !from)
+        throw new ServiceUnavailableException('Password reset delivery is not configured');
+      if (!user.email)
+        throw new ServiceUnavailableException('Password recovery requires a registered email address');
+      try {
+        const response = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+            'Idempotency-Key': `password-reset/${this.tokenDigest(token)}`,
+          },
+          redirect: 'error',
+          signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({
+            from,
+            to: [user.email],
+            subject: 'Reset your Rural Microfinance password',
+            text: [
+              'A password reset was requested for your Rural Microfinance account.',
+              'Return to the app and paste the following into the Reset code field:',
+              token,
+              'This code expires in 60 minutes. Choose a new password in the app.',
+              'If you did not request this reset, ignore this email. Your password has not changed.',
+            ].join('\n\n'),
+          }),
+        });
+        const result = await response.json() as { id?: string };
+        if (!response.ok || !result.id) throw new Error('Email was not accepted');
+      } catch {
+        throw new ServiceUnavailableException('Password reset delivery is temporarily unavailable');
+      }
+      return;
+    }
+    if (process.env.PASSWORD_RESET_PROVIDER && process.env.PASSWORD_RESET_PROVIDER !== 'webhook')
+      throw new ServiceUnavailableException('Password reset delivery is not configured');
     const webhookUrl = process.env.PASSWORD_RESET_WEBHOOK_URL;
     if (!webhookUrl) {
       // Development exposes the token in the response below. A production
@@ -65,6 +104,8 @@ export class AuthService {
     try {
       const response = await fetch(webhookUrl, {
         method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000),
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           type: 'PASSWORD_RESET',
